@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	assistantText,
 	effectiveRunState,
+	getAgentDir,
 	getRunsDir,
 	inboxDir,
 	launchRun,
@@ -32,6 +33,30 @@ const extensionPath = join(dirname(fileURLToPath(import.meta.url)), "index.ts");
 
 function fail(message: string): never {
 	throw new Error(message);
+}
+
+function readProviderExtensions(agentDir: string): ReadonlyMap<string, string> | undefined {
+	const path = join(agentDir, "subagent.json");
+	let config: unknown;
+	try {
+		config = JSON.parse(readFileSync(path, "utf8"));
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+		fail(`Cannot read ${path}: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	const entries = typeof config === "object" && config !== null && "providerExtensions" in config
+		? config.providerExtensions : undefined;
+	if (typeof entries !== "object" || entries === null || Array.isArray(entries)) {
+		fail(`${path}: providerExtensions must map provider IDs to extension file paths`);
+	}
+	const extensions = new Map<string, string>();
+	for (const [provider, file] of Object.entries(entries)) {
+		if (!provider.trim() || typeof file !== "string" || !file.trim()) {
+			fail(`${path}: providerExtensions must map provider IDs to extension file paths`);
+		}
+		extensions.set(provider, resolve(agentDir, file));
+	}
+	return extensions;
 }
 
 function usage(): never {
@@ -159,6 +184,24 @@ async function spawnSubagent(args: string[]): Promise<void> {
 	if (prompts.length === 0 && files.length === 0) fail("spawn requires at least one --prompt or --file");
 	if (!existsSync(cwd)) fail(`Working directory not found: ${cwd}`);
 
+	const extensions = readProviderExtensions(getAgentDir());
+	const launchArgs: string[] = [];
+	if (tools) launchArgs.push("--tools", tools);
+	if (noExtensions || extensions) launchArgs.push("--no-extensions", "--extension", extensionPath);
+	const adapter = extensions?.get(provider);
+	if (adapter) {
+		try {
+			if (!statSync(adapter).isFile()) fail("Not an extension file");
+			accessSync(adapter, constants.R_OK);
+		} catch {
+			fail(`Provider ${provider} requires a readable extension file at ${adapter}`);
+		}
+		launchArgs.push("--extension", adapter);
+	}
+	if (noSkills) launchArgs.push("--no-skills");
+	if (noPromptTemplates) launchArgs.push("--no-prompt-templates");
+	if (noContextFiles) launchArgs.push("--no-context-files");
+
 	const herdr = currentHerdrTerminal();
 	const handle = generateHandle();
 	const runDir = runDirForHandle(handle);
@@ -166,13 +209,6 @@ async function spawnSubagent(args: string[]): Promise<void> {
 	const tmuxSession = `pi-subagent-${handle}`;
 	mkdirSync(inboxDir(runDir), { recursive: true, mode: 0o700 });
 	writeFileSync(sessionFile, "", { mode: 0o600 });
-
-	const launchArgs: string[] = [];
-	if (tools) launchArgs.push("--tools", tools);
-	if (noExtensions) launchArgs.push("--no-extensions", "--extension", extensionPath);
-	if (noSkills) launchArgs.push("--no-skills");
-	if (noPromptTemplates) launchArgs.push("--no-prompt-templates");
-	if (noContextFiles) launchArgs.push("--no-context-files");
 
 	const now = new Date().toISOString();
 	const metadata: RunMetadata = {

@@ -52,7 +52,7 @@ Three additional built-in tools are available but off by default:
 
 ## Isolation flags
 
-- `--no-extensions` - Disable normal extension discovery. Use for an independent run that should not inherit unrelated extension behavior or extension-provided tools. The subagent control bridge is still explicitly loaded.
+- `--no-extensions` - Disable normal extension discovery. The subagent control bridge and any adapter configured for the selected provider still load. If `subagent.json` exists in the Pi agent directory, discovery is disabled for new children even without this flag.
 - `--no-skills` - Hide installed skills from the child. Use for tightly specified tasks that should rely only on the supplied prompt and files.
 - `--no-prompt-templates` - Disable prompt-template commands. Usually unnecessary, but useful when testing a minimal child environment.
 - `--no-context-files` - Ignore repository instruction files such as `AGENTS.md` and `CLAUDE.md`. Use only when those instructions would bias an independent investigation. Do not use for implementation unless intentionally bypassing repository guidance.

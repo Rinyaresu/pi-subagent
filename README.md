@@ -106,10 +106,22 @@ alias keys with another publisher.
 
 ## Isolation
 
+To disable extension discovery for new subagents, create `subagent.json` in `PI_CODING_AGENT_DIR` (default `~/.pi/agent`):
+
+```json
+{
+  "providerExtensions": {
+    "my-provider": "extensions/my-provider/index.ts"
+  }
+}
+```
+
+`providerExtensions` maps provider IDs to files. Relative paths are resolved from the Pi agent directory. Each child loads the control bridge and, if configured, the adapter for its selected provider. Use an empty map to load only the bridge. An unreadable selected adapter stops `spawn` before it opens a terminal. The chosen launch arguments persist when the parent resumes a child. This does not change extension discovery in the parent. Without the file, `spawn` keeps its default discovery behavior unless you pass `--no-extensions`.
+
 Optional spawn flags:
 
 - `--tools <names>`: comma-separated tool allowlist
-- `--no-extensions`: disable extension discovery while retaining the control bridge
+- `--no-extensions`: disable extension discovery while retaining the control bridge and any adapter configured for the selected provider
 - `--no-skills`: disable skills
 - `--no-prompt-templates`: disable prompt templates
 - `--no-context-files`: ignore repository instruction files
