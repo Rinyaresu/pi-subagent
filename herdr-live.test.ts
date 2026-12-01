@@ -28,6 +28,17 @@ test("real Herdr keeps new Pi children in a separate workspace and preserves the
 	mkdirSync(join(agentDir, "extensions"), { recursive: true });
 	mkdirSync(otherAgentDir);
 	symlinkSync(join(agentDir, "extensions"), join(otherAgentDir, "extensions"), "dir");
+	const discoveryMarker = join(dir, "unrelated-extension-loaded");
+	writeFileSync(join(agentDir, "extensions", "unrelated.mjs"),
+		`import { writeFileSync } from 'node:fs'; export default () => writeFileSync(${JSON.stringify(discoveryMarker)}, 'loaded');`);
+	writeFileSync(join(agentDir, "adapter.mjs"), `export default (pi) => pi.registerProvider('isolated-provider', {
+		baseUrl: 'http://127.0.0.1:1', apiKey: 'not-used', api: 'openai-completions', models: [{
+			id: 'fixture-model', name: 'Fixture', reasoning: false, input: ['text'],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 10000, maxTokens: 1000,
+		}],
+	});`);
+	writeFileSync(join(agentDir, "subagent.json"), JSON.stringify({ providerExtensions: { "isolated-provider": "adapter.mjs" } }));
+	writeFileSync(join(otherAgentDir, "subagent.json"), JSON.stringify({ providerExtensions: {} }));
 	const env = {
 		...process.env, XDG_CONFIG_HOME: join(alias, "xdg"), XDG_STATE_HOME: join(dir, "state"),
 		HERDR_CONFIG_PATH: config, HERDR_SOCKET_PATH: "", HERDR_ENV: "", HERDR_SESSION: "",
@@ -62,7 +73,7 @@ test("real Herdr keeps new Pi children in a separate workspace and preserves the
 			["workspace", "create", "--cwd", dir, "--label", "subagent-test", "--focus"]);
 		context.workspaceId = created.workspace.workspace_id;
 		const parentPane = created.root_pane.pane_id;
-		const scope = JSON.stringify([{ provider: "openai", id: "gpt-4o" }]);
+		const scope = JSON.stringify([{ provider: "openai", id: "gpt-4o" }, { provider: "isolated-provider", id: "fixture-model" }]);
 		process.env[MODEL_SCOPE_ENV] = scope;
 		process.env.PI_CODING_AGENT_DIR = agentDir;
 		writeFileSync(join(dir, "pi-test.sh"),
@@ -70,12 +81,13 @@ test("real Herdr keeps new Pi children in a separate workspace and preserves the
 		const exec = promisify(execFile);
 		const cli = (piDir: string, name: string) => exec(process.execPath, [
 			fileURLToPath(new URL("./subagent.ts", import.meta.url)), "spawn", "--name", name, "--thinking", "off",
-			"--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--prompt", "Not sent to a model",
+			"--no-skills", "--no-prompt-templates", "--no-context-files", "--prompt", "Not sent to a model",
 		], {
 			cwd: dir, timeout: 25_000,
 			env: { ...env, PI_CODING_AGENT_DIR: piDir, [MODEL_SCOPE_ENV]: scope, HERDR_ENV: "1", HERDR_SOCKET_PATH: socketPath,
 				HERDR_WORKSPACE_ID: context.workspaceId, HERDR_PANE_ID: parentPane, PI_SESSION_ID: "smoke-parent",
-				PI_SESSION_FILE: "", PI_PROVIDER: "openai", PI_MODEL: "gpt-4o", PI_THINKING: "off" },
+				PI_SESSION_FILE: "", PI_PROVIDER: piDir === agentDir ? "isolated-provider" : "openai",
+				PI_MODEL: piDir === agentDir ? "fixture-model" : "gpt-4o" },
 		});
 		const workspaces = () => herdrCall<{ workspaces: { workspace_id: string; label: string; focused: boolean; tab_count: number }[] }>(
 			context, ["workspace", "list"]).workspaces;
@@ -103,6 +115,9 @@ test("real Herdr keeps new Pi children in a separate workspace and preserves the
 			}
 			await new Promise((resolve) => setTimeout(resolve, 100));
 		}
+		const entries = readFileSync(run.sessionFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		assert.ok(entries.some((entry) => entry.type === "model_change" && entry.provider === "isolated-provider" && entry.modelId === "fixture-model"));
+		assert.throws(() => readFileSync(discoveryMarker), { code: "ENOENT" });
 		assert.equal(terminalIsRunning(run), true);
 		const getPane = () => herdrCall<{ pane: { focused: boolean; agent: string; tokens?: Record<string, string> } }>(
 			run!.herdr!, ["pane", "get", run!.herdr!.paneId!]).pane;

@@ -139,6 +139,48 @@ test("launcher preserves literal prompts, paths, isolation flags and the parent'
 	assert.equal(existsSync(join(f.dir, "SHOULD_NOT_EXIST")), false);
 });
 
+test("a configured provider loads only its adapter and the control bridge, including on relaunch", async () => {
+	const f = fixture();
+	const dir = f.env.PI_CODING_AGENT_DIR;
+	mkdirSync(join(dir, "adapters"), { recursive: true });
+	const adapter = join(dir, "adapters", "provider a.ts");
+	writeFileSync(adapter, "export default () => {};");
+	const config = join(dir, "subagent.json");
+	writeFileSync(config, JSON.stringify({ providerExtensions: { "provider-a": "adapters/provider a.ts" } }));
+	const result = f.spawn();
+	assert.equal(result.status, 0, result.stderr);
+	const run = f.run();
+	const launchFile = join(run.runDir, "launch.sh");
+	const expected = `'--no-extensions' '--extension' '${join(root, "index.ts")}' '--extension' '${adapter}'`;
+	assert.ok(readFileSync(launchFile, "utf8").includes(expected));
+	writeFileSync(config, JSON.stringify({ providerExtensions: {} }));
+	await withEnv(f.env, () => launchRun(run));
+	assert.ok(readFileSync(launchFile, "utf8").includes(expected));
+});
+
+test("an unmapped provider in an isolated profile gets only the control bridge", () => {
+	const f = fixture();
+	const dir = f.env.PI_CODING_AGENT_DIR;
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "subagent.json"), JSON.stringify({ providerExtensions: { "provider-b": "missing.ts" } }));
+	const result = f.spawn();
+	assert.equal(result.status, 0, result.stderr);
+	const launch = readFileSync(join(f.run().runDir, "launch.sh"), "utf8");
+	assert.ok(launch.includes(`'--no-extensions' '--extension' '${join(root, "index.ts")}' 'Task:`));
+});
+
+test("a missing selected provider adapter fails before allocating a run or terminal", () => {
+	const f = fixture();
+	const dir = f.env.PI_CODING_AGENT_DIR;
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "subagent.json"), JSON.stringify({ providerExtensions: { "provider-a": "missing.ts" } }));
+	const result = f.spawn();
+	assert.notEqual(result.status, 0);
+	assert.ok(result.stderr.includes(join(dir, "missing.ts")));
+	assert.equal(existsSync(f.runsDir), false);
+	assert.deepEqual(f.calls(), []);
+});
+
 test("native send/wait/stop use durable state and close only the owned pane", () => {
 	const f = fixture();
 	assert.equal(f.spawn().status, 0);
